@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo 'Waiting for the local Wayland graphical login.' >&2
+    exit 1
+fi
+url='http://127.0.0.1:18866'
+profile="${XDG_STATE_HOME:-$HOME/.local/state}/laozhou/chromium"
+if [ ! -f "$profile/Default/Preferences" ]; then
+    python3 - "$profile" "$url" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1]) / 'Default'
+root.mkdir(parents=True,exist_ok=True,mode=0o700)
+site = sys.argv[2]+',*'
+prefs = {'credentials_enable_service':False,
+         'profile':{'password_manager_enabled':False,'content_settings':{'exceptions':{
+             kind:{site:{'setting':1}} for kind in ('media_stream_mic','media_stream_camera')}}}}
+with (root/'Preferences').open('x') as f:
+    json.dump(prefs,f)
+PY
+fi
+i=0
+until curl --silent --fail --max-time 2 --noproxy '*' "$url/api/ready" >/dev/null; do
+    i=$((i+1))
+    [ "$i" -lt 20 ] || exit 1
+    sleep 1
+done
+exec /usr/bin/chromium --user-data-dir="$profile" --ozone-platform=wayland --enable-wayland-ime \
+    --kiosk --no-first-run --no-default-browser-check --disable-session-crashed-bubble \
+    --password-store=basic --noerrdialogs --autoplay-policy=no-user-gesture-required --app="$url/?device=1"

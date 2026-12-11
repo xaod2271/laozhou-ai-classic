@@ -1,0 +1,22 @@
+[Unit]
+Description=Laozhou local device API
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/laozhou/current
+Environment=LAOZHOU_DEVICE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-%h/.config/laozhou/device.env
+ExecStart=%h/.local/share/laozhou/current/.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 18866 --workers 1 --no-access-log
+Restart=always
+RestartSec=4
+TimeoutStopSec=12
+UMask=0077
+NoNewPrivileges=yes
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
+
+[Install]
+WantedBy=default.target

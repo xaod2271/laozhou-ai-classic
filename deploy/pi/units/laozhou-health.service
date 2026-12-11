@@ -1,0 +1,8 @@
+[Unit]
+Description=Restore LaoZhou local runtime and select USB audio
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/laozhou/current/deploy/pi/health.py
+TimeoutStartSec=35
+UMask=0077

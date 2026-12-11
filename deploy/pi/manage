@@ -1,0 +1,311 @@
+#!/usr/bin/python3
+"""Install checked Pi releases, switch versions atomically and manage the display."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+BASE = Path.home() / ".local/share/laozhou"
+CURRENT = BASE / "current"
+PREVIOUS = BASE / "previous"
+CONFIG = Path.home() / ".config"
+ENV = CONFIG / "laozhou/device.env"
+UNITS = CONFIG / "systemd/user"
+BACKEND = "laozhou-backend.service"
+KIOSK = "laozhou-kiosk.service"
+TIMER = "laozhou-health.timer"
+UNIT_NAMES = (BACKEND, KIOSK, TIMER, "laozhou-health.service", "laozhou-soak.service")
+HOOK = CONFIG / "labwc/autostart"
+SAVED = CONFIG / "laozhou/desktop-autostart.original"
+MARK = "# Managed by LaoZhou device installer\n"
+# A distinct port keeps the Mac development tunnel usable during commissioning.
+URL = "http://127.0.0.1:18866"
+
+
+def command(*args, **kwargs):
+    return subprocess.run([str(s) for s in args], check=True, **kwargs)
+
+
+def ctl(*args):
+    command("systemctl", "--user", *args, timeout=45)
+
+
+def active(unit):
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=8).returncode == 0
+
+
+def atomic_link(link, target):
+    with tempfile.TemporaryDirectory(dir=link.parent) as tmp:
+        new = Path(tmp) / "link"
+        new.symlink_to(target)
+        new.replace(link)
+
+
+def target(link):
+    if link.is_symlink():
+        return link.resolve(strict=True)
+    if link.exists():
+        raise RuntimeError(f"Unmanaged file at {link}")
+    return None
+
+
+def files(root):
+    entries = []
+    for line in (root / "SHA256SUMS").read_text().splitlines():
+        match = re.fullmatch(r"([a-f0-9]{64})  (.+)", line)
+        if not match:
+            raise ValueError("Invalid package checksum manifest")
+        sha, name = match.groups()
+        if Path(name).is_absolute() or any(p in (".", "..", "") for p in name.split("/")):
+            raise ValueError(f"Unsafe package path: {name}")
+        p = root / name
+        if p.resolve() != p or not p.is_file():
+            raise ValueError(f"Missing or redirected package path: {name}")
+        with p.open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual != sha:
+            raise ValueError(f"Package verification failed: {name}")
+        entries.append(name)
+    if not entries or len(set(entries)) != len(entries):
+        raise ValueError("Empty or duplicate release manifest")
+    return entries
+
+
+def prepare_runtime(source):
+    lock = source / "requirements-device.lock"
+    version = hashlib.sha256(lock.read_bytes()).hexdigest()[:20]
+    folder = BASE / "runtimes" / version
+    runtime = folder / "bin/python"
+    ready = folder / ".laozhou-runtime-ready"
+    if ready.is_file() and runtime.is_file():
+        return folder
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    wheels = source / "wheels"
+    if wheels.is_dir():
+        # Debian can omit ensurepip even when venv itself is present.
+        command(sys.executable, "-m", "venv", "--without-pip", folder)
+        boot = list(wheels.glob("pip-*-py3-none-any.whl"))
+        if len(boot) != 1:
+            raise ValueError("Offline package must contain exactly one verified pip wheel")
+        with boot[0].open("rb") as stream:
+            pip_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+        if not re.search(r"^pip==\S+ --hash=sha256:" + pip_hash + "$", lock.read_text(), re.M):
+            raise ValueError("Untrusted pip bootstrap wheel")
+        boot_code = ("import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+                     "sys.argv[0]='pip'; runpy.run_module('pip',run_name='__main__')")
+        pip = [runtime, "-I", "-c", boot_code, boot[0]]
+        index = ["--no-index", "--find-links", wheels, "--ignore-installed"]
+    else:
+        command(sys.executable, "-m", "venv", folder)
+        pip = [runtime, "-m", "pip"]
+        index = ["--index-url", "https://pypi.org/simple"]
+    command(*pip, "--isolated", "install", "--disable-pip-version-check", "--require-hashes",
+            "--only-binary=:all:", *index, "-r", lock, timeout=650)
+    command(runtime,"-m","pip","check")
+    command(runtime,"-c","import cv2, fastapi, uvicorn, pydantic, websockets; assert hasattr(cv2,'FaceRecognizerSF')")
+    ready.write_text(version)
+    return folder
+
+
+def install_units():
+    UNITS.mkdir(parents=True, exist_ok=True)
+    pending = []
+    for name in UNIT_NAMES:
+        dest = UNITS / name
+        src = CURRENT / "deploy/pi/units" / name
+        if dest.is_symlink() and dest.readlink() == src:
+            continue
+        if dest.is_symlink() or dest.exists():
+            raise RuntimeError(f"Existing user unit needs review: {dest}")
+        pending.append((dest, src))
+    for dest, src in pending:
+        atomic_link(dest, src)
+
+
+def write_config():
+    ENV.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if ENV.is_symlink():
+        raise RuntimeError("Refusing credentials symlink")
+    if ENV.exists() and (ENV.stat().st_mode & 0o077):
+        raise RuntimeError(f"Set device credentials mode 0600: {ENV}")
+    if not ENV.exists():
+        with ENV.open("x") as f:
+            f.write("# Local systemd EnvironmentFile; do not add to source control.\n"
+                    "DASHSCOPE_API_KEY=\nDASHSCOPE_VOICE_ID=\n")
+        ENV.chmod(0o600)
+
+
+def wait_ready(timeout=35):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    last = None
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            with opener.open(URL + "/api/ready",timeout=1.5) as response:
+                if json.load(response).get("ready") is True:
+                    return
+        except (OSError, ValueError) as exc:
+            last = exc
+        time.sleep(.5)
+    raise RuntimeError(f"Local readiness timed out: {last}")
+
+
+def switch(release):
+    old = target(CURRENT)
+    if old is None:
+        with socket.socket() as sock:
+            if sock.connect_ex(("127.0.0.1",18866)) == 0:
+                raise RuntimeError("An existing process already uses TCP 18866")
+    screen = active(KIOSK)
+    prior_target = target(PREVIOUS)
+    moving = old is not None and old != release
+    # Keep the last working version addressable across power loss during activation.
+    if moving:
+        atomic_link(PREVIOUS, old)
+    try:
+        atomic_link(CURRENT, release)
+        ctl("daemon-reload")
+        ctl("enable", BACKEND, TIMER)
+        ctl("restart", BACKEND)
+        wait_ready()
+        ctl("start", TIMER)
+        if screen:
+            ctl("restart", KIOSK)
+    except BaseException:
+        if old:
+            atomic_link(CURRENT, old)
+            if moving:
+                if prior_target:
+                    atomic_link(PREVIOUS, prior_target)
+                else:
+                    PREVIOUS.unlink(missing_ok=True)
+            ctl("daemon-reload")
+            ctl("restart",BACKEND)
+            wait_ready()
+            if screen:
+                ctl("restart", KIOSK)
+        else:
+            ctl("disable","--now",TIMER,BACKEND)
+            CURRENT.unlink(missing_ok=True)
+        raise
+
+
+def install(source):
+    source = source.resolve()
+    members = files(source)
+    version = hashlib.sha256((source / "SHA256SUMS").read_bytes()).hexdigest()[:20]
+    releases = BASE / "releases"
+    releases.mkdir(parents=True, exist_ok=True)
+    release = releases / version
+    write_config()
+    if not release.exists():
+        runtime = prepare_runtime(source)
+        with tempfile.TemporaryDirectory(dir=releases) as tmp:
+            new = Path(tmp) / "release"
+            for name in members:
+                if name.startswith("wheels/"):
+                    continue
+                dest = new / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source / name,dest)
+                dest.chmod(0o755 if name in {"deploy/pi/manage","deploy/pi/kiosk","deploy/pi/autostart","deploy/pi/graphical-session"} else 0o644)
+            (new / ".venv").symlink_to(runtime)
+            new.rename(release)
+    install_units()
+    switch(release)
+    print(f"Active device release {version}; {URL}")
+
+
+def set_hook(enable):
+    if target(CURRENT) is None:
+        raise RuntimeError("Install a working release first")
+    if HOOK.is_symlink():
+        raise RuntimeError(f"Review custom symlink before changing this login: {HOOK}")
+    own = HOOK.is_file() and HOOK.read_bytes().startswith(("#!/bin/sh\n"+MARK).encode())
+    if enable:
+        if not shutil.which("labwc"):
+            raise RuntimeError("labwc missing")
+        if own:
+            print("Kiosk boot already selected.")
+            return
+        HOOK.parent.mkdir(parents=True, exist_ok=True)
+        if SAVED.exists() or SAVED.is_symlink():
+            raise RuntimeError(f"Prior desktop backup exists; inspect {SAVED}")
+        if HOOK.exists():
+            shutil.copy2(HOOK,SAVED)
+        with tempfile.NamedTemporaryFile(dir=HOOK.parent, delete=False) as f:
+            tmp = Path(f.name)
+            f.write(("#!/bin/sh\n"+MARK+'exec "$HOME/.local/share/laozhou/current/deploy/pi/autostart"\n').encode())
+        tmp.chmod(0o755)
+        tmp.replace(HOOK)
+        print("Dedicated kiosk will start at next labwc desktop login. Existing SSH/session stays active.")
+    else:
+        if own:
+            if SAVED.is_file(): SAVED.replace(HOOK)
+            else: HOOK.unlink()
+        elif SAVED.exists():
+            raise RuntimeError(f"Hook changed externally. Original preserved: {SAVED}")
+        ctl("stop", KIOSK)
+        print("Desktop startup restored for next graphical login.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action",choices=("install","rollback","enable-kiosk","disable-kiosk","preview","status","logs",
+                                         "start-soak","stop-soak","soak-status"))
+    args = parser.parse_args()
+    if platform.system() != "Linux" or platform.machine() != "aarch64" or sys.version_info[:2] != (3,13):
+        parser.error("Target: Raspberry Pi OS 64-bit, Debian 13 with system Python 3.13")
+    if os.getuid() == 0:
+        parser.error("Run as the existing Pi graphical user, not root")
+    os.umask(0o077)
+    BASE.mkdir(parents=True, exist_ok=True)
+    with (BASE / "deployment.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Another device management operation is running.") from exc
+        if args.action == "install":
+            install(Path(__file__).resolve().parents[2])
+        elif args.action == "rollback":
+            previous = target(PREVIOUS)
+            if not previous:
+                raise RuntimeError("No previously healthy release")
+            switch(previous)
+            print("Rolled back to", previous.name)
+        elif args.action in ("enable-kiosk","disable-kiosk"):
+            set_hook(args.action == "enable-kiosk")
+        elif args.action == "preview":
+            ctl("restart",KIOSK)
+        elif args.action in ("start-soak", "stop-soak"):
+            ctl("start" if args.action == "start-soak" else "stop", "laozhou-soak.service")
+        elif args.action == "soak-status":
+            path = Path(os.environ.get("XDG_STATE_HOME", Path.home()/".local/state")) / "laozhou/soak.jsonl"
+            print("collector active =", active("laozhou-soak.service"))
+            if path.exists():
+                command("tail", "-n", "3", path)
+            else:
+                print("No samples yet; use start-soak.")
+        elif args.action == "status":
+            print("current =",target(CURRENT)," rollback =",target(PREVIOUS),flush=True)
+            command(sys.executable,CURRENT / "deploy/pi/health.py","--report")
+        else:
+            command("journalctl","--user","--no-pager","-n","100","-u",BACKEND,"-u",KIOSK,"-u","laozhou-health.service")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))

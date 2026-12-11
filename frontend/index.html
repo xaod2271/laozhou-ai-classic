@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#28231f">
+  <title>和老周聊聊</title>
+  <link rel="stylesheet" href="/scene.css">
+</head>
+<body>
+  <main id="scene" data-state="starting" aria-label="和老周聊聊">
+    <div id="avatar" aria-label="老周的视频画面">
+      <video id="idle" src="/zhou/idle.mp4" poster="/zhou/poster.jpg" autoplay muted loop playsinline disablepictureinpicture></video>
+      <video class="speech" preload="auto" playsinline disablepictureinpicture></video>
+      <video class="speech" preload="auto" playsinline disablepictureinpicture></video>
+      <canvas id="speech-composite" width="1920" height="1062" aria-hidden="true"></canvas>
+    </div>
+
+    <div id="speech-bubble" hidden aria-label="老周的对白">
+      <span class="bubble-tail" aria-hidden="true"></span>
+      <div class="bubble-paper" aria-hidden="true"></div>
+      <div id="bubble-text"></div>
+    </div>
+
+    <button id="fullscreen" class="fullscreen-button" type="button" aria-label="进入全屏" title="进入全屏" aria-pressed="false">
+      <span class="fullscreen-glyph" aria-hidden="true"></span>
+    </button>
+    <p id="view-notice" role="status" hidden></p>
+
+    <section id="meeting" aria-label="见面识别">
+      <button id="camera-toggle" type="button" aria-pressed="false" disabled>开启见面识别</button>
+      <div id="meeting-card" hidden>
+        <p id="meeting-status" role="status"></p>
+        <form id="visitor-form" hidden>
+          <label for="visitor-name">怎么称呼你？</label>
+          <small>人脸仅在本机比对。称呼和你选择记住的近况会用于百炼对话。</small>
+          <input id="visitor-name" autocomplete="off" maxlength="32" required>
+          <button type="submit">确认称呼</button>
+        </form>
+        <div id="face-consent" hidden>
+          <p>允许老周在这台设备上保存你的脸部照片和特征，下次见面认出你吗？</p>
+          <button id="allow-face" type="button">同意并拍照</button>
+          <button id="decline-face" type="button">只临时聊天</button>
+        </div>
+        <button id="restart-guest" type="button" hidden>重新连接临时聊天</button>
+        <button id="skip-name" type="button" hidden>只临时聊天</button>
+      </div>
+    </section>
+
+    <div class="voice-dock">
+      <div class="scene-feedback">
+        <p id="avatar-status" role="status"></p>
+        <p id="status" role="status" aria-live="polite"></p>
+        <audio id="player" controls hidden></audio>
+      </div>
+      <section id="voice-consent" aria-labelledby="voice-consent-title" hidden>
+        <strong id="voice-consent-title">允许连续收音吗？</strong>
+        <p>麦克风将持续检测说话声。检测到讲话后，语音会发送至百炼识别。你可以随时关闭。</p>
+        <button id="allow-voice" type="button">同意并开始</button>
+        <button id="decline-voice" type="button">暂不开启</button>
+      </section>
+      <div class="voice-tools">
+        <div class="mic-control">
+          <span class="mic-icon" aria-hidden="true"><i></i></span>
+          <button id="mic" type="button" aria-pressed="false">麦克风</button>
+        </div>
+        <button id="hands-free" class="replay" type="button" aria-controls="voice-consent" aria-expanded="false" aria-pressed="false" hidden>开启连续对话</button>
+        <button id="speak-reply" class="replay" type="button" hidden>播放回复</button>
+      </div>
+    </div>
+
+    <aside id="secret-phone" role="dialog" aria-labelledby="phone-title" hidden>
+      <div class="phone-screen">
+        <div class="phone-camera" aria-hidden="true"></div>
+        <header class="phone-head">
+          <span class="contact-avatar" aria-hidden="true"></span>
+          <div class="contact-name"><h2 id="phone-title">老周</h2><span>对话记录</span></div>
+          <button id="memory-toggle" type="button" aria-expanded="false" aria-controls="memory-panel" hidden>我的记忆</button>
+          <button id="phone-close" class="phone-close" type="button" aria-label="收起手机" title="收起手机"><i aria-hidden="true"></i></button>
+        </header>
+        <details id="device-settings" hidden>
+          <summary>设备设置</summary>
+          <label><input type="checkbox" id="boot-voice"> 开机自动连续对话</label>
+          <small>每次启动后持续收音，讲话片段会发送至百炼，可能产生费用。</small>
+          <label><input type="checkbox" id="boot-camera"> 开机自动开启见面识别</label>
+          <small>每次启动后在本机比对人脸。保存新访客照片仍会单独征求同意。</small>
+          <p id="preference-notice" role="status"></p>
+        </details>
+        <div id="history" tabindex="0" aria-label="对话记录"></div>
+        <button id="keep-turn" type="button" hidden>同意老周记住这轮对话</button>
+        <form id="chat-form">
+          <label class="sr-only" for="message">给老周发消息</label>
+          <div class="compose">
+            <textarea id="message" rows="2" placeholder="写给老周…" autocomplete="off" required></textarea>
+            <button id="send" type="submit">发送</button>
+          </div>
+        </form>
+        <section id="memory-panel" aria-label="管理聊天记录" hidden>
+          <div id="memory-browse">
+            <form id="rename-profile">
+              <label for="profile-name">我的称呼</label>
+              <input id="profile-name" maxlength="32" autocomplete="off" required>
+              <button type="submit">改名</button>
+            </form>
+            <div class="memory-toolbar">
+              <label for="memory-day">选择日期</label>
+              <select id="memory-day" disabled></select>
+              <button id="memory-clear-day" type="button" disabled>清空当天</button>
+            </div>
+            <p id="memory-status" role="status"></p>
+            <button id="memory-retry" class="memory-secondary" type="button" hidden>重新加载</button>
+            <ul id="memory-turns" aria-label="该日的问答"></ul>
+            <button id="erase-profile" class="memory-secondary" type="button">删除我的身份和记忆</button>
+            <button id="memory-more" class="memory-secondary" type="button" hidden>加载更多</button>
+          </div>
+          <div id="memory-confirm" role="group" aria-labelledby="memory-confirm-title" hidden>
+            <h3 id="memory-confirm-title"></h3>
+            <p id="memory-target"></p>
+            <p class="memory-consequence">删除后，老周会一并清除对应记忆。此操作无法撤销。</p>
+            <p id="memory-result" role="status"></p>
+            <div class="memory-actions">
+              <button id="memory-cancel" class="memory-secondary" type="button">取消</button>
+              <button id="memory-delete" type="button">确认删除</button>
+            </div>
+          </div>
+        </section>
+        <span class="home-indicator" aria-hidden="true"></span>
+      </div>
+    </aside>
+
+    <button id="secret-toggle" type="button" aria-controls="secret-phone" aria-expanded="false" aria-haspopup="dialog">
+      <span class="mail-icon" aria-hidden="true"></span>
+      <span>我给你说个小秘密</span>
+    </button>
+  </main>
+  <script type="module" src="/device-health.js"></script>
+  <script type="module" src="/scene-controls.js"></script>
+  <script type="module" src="/chat-ui.js"></script>
+</body>
+</html>

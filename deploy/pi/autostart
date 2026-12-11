@@ -1,0 +1,16 @@
+#!/bin/sh
+# This file runs in the local labwc graphical login, including when the network is down.
+set -eu
+release="$HOME/.local/share/laozhou/current"
+if command -v swaybg >/dev/null 2>&1; then
+    swaybg -i "$release/assets/avatar/poster.jpg" -m fill &
+fi
+if command -v squeekboard >/dev/null 2>&1; then
+    squeekboard &
+fi
+systemctl --user import-environment WAYLAND_DISPLAY
+if [ -n "${DISPLAY:-}" ]; then systemctl --user import-environment DISPLAY; fi
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment --systemd WAYLAND_DISPLAY
+fi
+exec systemctl --user restart laozhou-kiosk.service

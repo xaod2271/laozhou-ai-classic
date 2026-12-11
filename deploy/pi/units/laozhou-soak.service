@@ -1,0 +1,9 @@
+[Unit]
+Description=Record 24 hours of local LaoZhou device performance samples
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/laozhou/current/deploy/pi/soak.py
+TimeoutStopSec=5
+UMask=0077
+NoNewPrivileges=yes

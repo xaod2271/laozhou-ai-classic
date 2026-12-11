@@ -1,0 +1,10 @@
+[Unit]
+Description=Check LaoZhou local runtime and USB devices periodically
+
+[Timer]
+OnStartupSec=25
+OnUnitInactiveSec=30
+AccuracySec=3
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Laozhou touch display
+Wants=laozhou-backend.service
+After=laozhou-backend.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/laozhou/current/deploy/pi/kiosk
+Restart=always
+RestartSec=4
+TimeoutStopSec=10
+UMask=0077

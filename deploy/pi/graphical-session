@@ -1,0 +1,108 @@
+#!/usr/bin/python3
+"""Select a dedicated LightDM autologin session on Pi OS; effective at next login."""
+import argparse
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import sys
+import tempfile
+
+CONF = Path("/etc/lightdm/lightdm.conf")
+DESKTOP = Path("/usr/share/wayland-sessions/laozhou-device.desktop")
+STATE = Path("/var/lib/laozhou-device-session")
+ORIGINAL = STATE / "lightdm.original"
+ENTRY = b"""[Desktop Entry]
+Name=LaoZhou device
+Type=Application
+Exec=/usr/bin/env WLR_DRM_FORCE_LIBLIFTOFF=1 /usr/bin/labwc
+DesktopNames=labwc
+"""
+
+
+def changed(original, user):
+    mode = ""
+    selected = []
+    account = []
+    lines = original.decode("utf-8").splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if re.fullmatch(r"\s*\[[^\]]+\]\s*", line):
+            mode = line.strip()
+        if mode == "[Seat:*]":
+            if re.match(r"\s*autologin-user\s*=", line):
+                account.append(line.split("=",1)[1].strip())
+            if re.match(r"\s*autologin-session\s*=", line):
+                selected.append(i)
+    if account != [user] or len(selected) != 1:
+        raise ValueError("Expected one existing LightDM [Seat:*] automatic session for this user")
+    index = selected[0]
+    if lines[index].split("=",1)[1].strip() != "rpd-labwc":
+        raise ValueError("Expected the factory rpd-labwc automatic session")
+    lines[index] = re.sub(r"rpd-labwc(?=\s*$)", "laozhou-device", lines[index])
+    return "".join(lines).encode("utf-8")
+
+
+def write_atomic(path, data, mode):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        tmp = Path(file.name)
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+    try:
+        tmp.chmod(mode)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def apply(enable, user):
+    if not CONF.is_file() or CONF.is_symlink() or CONF.stat().st_uid != 0:
+        raise ValueError("Expected the system-owned standard LightDM config")
+    current = CONF.read_bytes()
+    if not ORIGINAL.exists() and not enable:
+        print("No managed session change to undo.")
+        return
+    if ORIGINAL.is_symlink() or DESKTOP.is_symlink():
+        raise ValueError("Unexpected symlink at a managed path")
+    old = ORIGINAL.read_bytes() if ORIGINAL.exists() else current
+    patched = changed(old, user)
+    if current not in (old, patched):
+        raise ValueError(f"LightDM settings changed separately; original retained at {ORIGINAL}")
+    if DESKTOP.exists() and DESKTOP.read_bytes() != ENTRY:
+        raise ValueError(f"Unrelated session descriptor at {DESKTOP}")
+    if enable:
+        home = Path(pwd.getpwnam(user).pw_dir)
+        hook = home / ".config/labwc/autostart"
+        if not hook.is_file() or not hook.read_bytes().startswith(b"#!/bin/sh\n# Managed by LaoZhou device installer\n"):
+            raise ValueError("First run manage enable-kiosk as the graphical user")
+        if not ORIGINAL.exists():
+            write_atomic(ORIGINAL, old, 0o600)
+        write_atomic(DESKTOP, ENTRY, 0o644)
+        write_atomic(CONF, patched, stat.S_IMODE(CONF.stat().st_mode))
+        print("Dedicated session selected for next login. Factory config SHA-256", hashlib.sha256(old).hexdigest())
+    else:
+        write_atomic(CONF, old, stat.S_IMODE(CONF.stat().st_mode))
+        DESKTOP.unlink(missing_ok=True)
+        ORIGINAL.unlink()
+        print("Factory automatic session restored for next login.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("enable", "disable"))
+    parser.add_argument("user", help="existing Pi desktop autologin user")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error("Requires sudo for the two LightDM system configuration files")
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]*", args.user):
+        parser.error("Invalid system username")
+    try:
+        STATE.mkdir(mode=0o700, exist_ok=True)
+        with (STATE / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            apply(args.action == "enable", args.user)
+    except (OSError, KeyError, ValueError) as exc:
+        sys.exit(str(exc))

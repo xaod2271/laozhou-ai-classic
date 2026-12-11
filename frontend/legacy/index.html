@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#28231f">
+  <title>和老周聊聊</title>
+  <link rel="stylesheet" href="/scene.css">
+</head>
+<body>
+  <main id="scene" aria-label="和老周聊聊">
+    <div id="avatar" aria-label="老周的视频画面">
+      <video id="idle" src="/zhou/idle.mp4" poster="/zhou/poster.jpg" autoplay muted loop playsinline disablepictureinpicture></video>
+      <video class="speech" preload="auto" playsinline disablepictureinpicture></video>
+      <video class="speech" preload="auto" playsinline disablepictureinpicture></video>
+      <canvas id="speech-composite" width="1920" height="1062" aria-hidden="true"></canvas>
+    </div>
+
+    <div id="speech-bubble" hidden aria-label="老周的对白">
+      <span class="bubble-tail" aria-hidden="true"></span>
+      <div class="bubble-paper" aria-hidden="true"></div>
+      <div id="bubble-text"></div>
+    </div>
+
+    <button id="fullscreen" class="fullscreen-button" type="button" aria-label="进入全屏" title="进入全屏" aria-pressed="false">
+      <span class="fullscreen-glyph" aria-hidden="true"></span>
+    </button>
+    <p id="view-notice" role="status" hidden></p>
+
+    <div class="voice-dock">
+      <div class="scene-feedback">
+        <p id="avatar-status" role="status"></p>
+        <p id="status" role="status" aria-live="polite"></p>
+        <audio id="player" controls hidden></audio>
+      </div>
+      <div class="voice-tools">
+        <div class="mic-control">
+          <span class="mic-icon" aria-hidden="true"><i></i></span>
+          <button id="mic" type="button" aria-pressed="false">麦克风</button>
+        </div>
+        <button id="speak-reply" class="replay" type="button" hidden>播放回复</button>
+      </div>
+    </div>
+
+    <aside id="secret-phone" role="dialog" aria-labelledby="phone-title" hidden>
+      <div class="phone-screen">
+        <div class="phone-camera" aria-hidden="true"></div>
+        <header class="phone-head">
+          <span class="contact-avatar" aria-hidden="true"></span>
+          <div class="contact-name"><h2 id="phone-title">老周</h2><span>对话记录</span></div>
+          <button id="memory-toggle" type="button" aria-expanded="false" aria-controls="memory-panel">清除聊天记录</button>
+          <button id="phone-close" class="phone-close" type="button" aria-label="收起手机" title="收起手机"><i aria-hidden="true"></i></button>
+        </header>
+        <div id="history" tabindex="0" aria-label="对话记录"></div>
+        <form id="chat-form">
+          <label class="sr-only" for="message">给老周发消息</label>
+          <div class="compose">
+            <textarea id="message" rows="2" placeholder="写给老周…" autocomplete="off" required></textarea>
+            <button id="send" type="submit">发送</button>
+          </div>
+        </form>
+        <section id="memory-panel" aria-label="管理聊天记录" hidden>
+          <div id="memory-browse">
+            <div class="memory-toolbar">
+              <label for="memory-day">选择日期</label>
+              <select id="memory-day" disabled></select>
+              <button id="memory-clear-day" type="button" disabled>清空当天</button>
+            </div>
+            <p id="memory-status" role="status"></p>
+            <button id="memory-retry" class="memory-secondary" type="button" hidden>重新加载</button>
+            <ul id="memory-turns" aria-label="该日的问答"></ul>
+            <button id="memory-more" class="memory-secondary" type="button" hidden>加载更多</button>
+          </div>
+          <div id="memory-confirm" role="group" aria-labelledby="memory-confirm-title" hidden>
+            <h3 id="memory-confirm-title"></h3>
+            <p id="memory-target"></p>
+            <p class="memory-consequence">删除后，老周会一并清除对应记忆。此操作无法撤销。</p>
+            <p id="memory-result" role="status"></p>
+            <div class="memory-actions">
+              <button id="memory-cancel" class="memory-secondary" type="button">取消</button>
+              <button id="memory-delete" type="button">确认删除</button>
+            </div>
+          </div>
+        </section>
+        <span class="home-indicator" aria-hidden="true"></span>
+      </div>
+    </aside>
+
+    <button id="secret-toggle" type="button" aria-controls="secret-phone" aria-expanded="false" aria-haspopup="dialog">
+      <span class="mail-icon" aria-hidden="true"></span>
+      <span>我给你说个小秘密</span>
+    </button>
+  </main>
+  <script type="module" src="/scene-controls.js"></script>
+  <script type="module" src="/chat-ui.js"></script>
+</body>
+</html>
