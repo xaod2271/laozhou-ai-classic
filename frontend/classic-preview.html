@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>老周 · 经典口型预览</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #201e1b; color: #fff; font: 16px/1.5 system-ui, sans-serif; }
+  main { position: fixed; inset: 0; overflow: hidden; }
+  video { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .panel { position: absolute; z-index: 2; left: 50%; bottom: max(1rem,env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: 96%; padding: .8rem 1rem; border-radius: 1rem; background: rgba(28,25,23,.90); }
+  .actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .5rem; }
+  button, label { background: #f8eee4; color: #28241d; font: inherit; font-weight: 600; border: 0; border-radius: .55rem; padding: .45rem .8rem; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  label:focus-within, button:focus-visible { outline: 3px solid #ffca74; outline-offset: 2px; }
+  input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #status { margin: .4rem 0 0; font-size: .85rem; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <video id="idle" src="/zhou/idle.mp4" poster="/zhou/poster.jpg" autoplay muted loop playsinline aria-label="老周待机画面"></video>
+  <section class="panel" aria-label="口型预览">
+    <div class="actions">
+      <button id="sample" type="button">播放示例口型</button>
+      <label>用本机音频试口型<input id="file" type="file" accept="audio/*"></label>
+      <button id="stop" type="button" disabled>停止</button>
+    </div>
+    <p id="status" role="status">示例播放合成元音。自选音频仅在本机播放。</p>
+  </section>
+</main>
+<script type="module">
+import { attachDeviceMouth } from "/device-mouth.js";
+const idle = document.getElementById("idle");
+const mouth = attachDeviceMouth(idle);
+const status = document.getElementById("status");
+const stop = document.getElementById("stop");
+let context, analyser, source, demo;
+let playback = 0;
+
+// Short voiced vowels with distinct formants and real pauses between syllables.
+function vowelSample(ctx) {
+  const vowels = [[730, 1090, 2440], [270, 2290, 3010], [300, 870, 2240]];
+  const duration = .72, interval = .9, sampleRate = 24000, pitch = 128;
+  const buffer = ctx.createBuffer(1, Math.ceil(sampleRate * interval * vowels.length), sampleRate);
+  const samples = buffer.getChannelData(0);
+  vowels.forEach((formants, vowelIndex) => {
+    const period = new Float32Array(512);
+    for (let harmonic = 1; harmonic <= 32; harmonic++) {
+      const hz = harmonic * pitch;
+      const resonant = formants.reduce((sum, formant) =>
+        sum + Math.exp(-.5 * ((hz - formant) / 120) ** 2), 0);
+      const gain = (.16 + resonant * 8) / harmonic;
+      for (let j = 0; j < period.length; j++)
+        period[j] += gain * Math.sin(2 * Math.PI * harmonic * j / period.length);
+    }
+    const peak = Math.max(...period.map(Math.abs));
+    const start = Math.round(sampleRate * interval * vowelIndex);
+    for (let j = 0; j < duration * sampleRate; j++) {
+      const t = j / sampleRate;
+      const envelope = Math.min(1, t / .08, (duration - t) / .12);
+      const phase = Math.floor(t * pitch * period.length) % period.length;
+      samples[start + j] = .35 * envelope * period[phase] / peak;
+    }
+  });
+  return buffer;
+}
+
+function end(message) {
+  playback++;
+  if (source) {
+    source.onended = null;
+    source.stop();
+    source.disconnect();
+    source = null;
+  }
+  mouth.stop();
+  stop.disabled = true;
+  status.textContent = message;
+}
+
+async function play(file) {
+  end("正在准备音频…");
+  const request = playback;
+  stop.disabled = false;
+  try {
+    if (!context) {
+      context = new AudioContext();
+      analyser = context.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.connect(context.destination);
+    }
+    await context.resume();
+    await idle.play();
+    const buffer = file ? await context.decodeAudioData(await file.arrayBuffer())
+                        : (demo ??= vowelSample(context));
+    if (request !== playback) return;
+    source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(analyser);
+    mouth.bind(analyser);
+    source.onended = () => end("播放结束，老周已回到待机。");
+    source.start();
+    status.textContent = file ? "正在播放你选择的音频" : "正在播放合成元音 a、i、u";
+  } catch (error) {
+    if (request === playback) end("无法播放。请检查素材是否完整，或选择浏览器支持的音频文件。");
+  }
+}
+document.getElementById("sample").addEventListener("click", () => play(null));
+document.getElementById("file").addEventListener("change", event => {
+  const file = event.target.files[0];
+  if (file) play(file);
+  event.target.value = "";
+});
+stop.addEventListener("click", () => end("已停止，老周已回到待机。"));
+</script>
+</body>
+</html>
